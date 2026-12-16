@@ -133,3 +133,16 @@ Verificar los trabajos pendientes y los enlaces adicionales de reenvío, que no
 caben en la hoja original. Conservar la clave de la biblioteca. Revertir el
 despliegue y comprobar el webhook. No restaurar la base completa, compartida con
 la comunidad. Para recuperar datos usar solo aburto_sales del respaldo.
+
+### Copias internas de correo
+
+Los mensajes personalizados, solicitudes de reseña, avisos de venta y reembolso,
+consultas de disponibilidad y Posing Lab llevan copia oculta a las direcciones
+de Raíz Noble y Andrés configuradas en DASHBOARD_ADMIN_EMAIL y
+ANDRES_DASHBOARD_EMAIL. Se excluye de la copia a quienes ya estén en el campo
+Para. Las copias históricas individuales usan internal_copy para evitar bucles.
+
+La biblioteca en Neon notifica al equipo por separado, sin enlaces privados.
+Para compras se aprovecha el aviso de venta. Si está desactivado para el pack,
+se genera un aviso de acceso. Los códigos de autenticación se envían únicamente
+a su titular. Las categorías nuevas requieren revisión antes de habilitar copias.

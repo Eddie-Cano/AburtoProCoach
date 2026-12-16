@@ -221,9 +221,17 @@ export function buildPackDeliveryEmail({ name, productName = 'Starter Pack', fil
   return { subject, text, html };
 }
 
+// Only commercial messages may share their contents. Access and authentication
+// messages must never expose a working link or code to another recipient.
+const copyCategories = new Set([
+  'review','personal','sale_notification','refund_review','availability_inquiry','posing_lab','library_notice'
+]);
+export function internalRecipients() {
+  return normalizeRecipients([process.env.DASHBOARD_ADMIN_EMAIL,process.env.ANDRES_DASHBOARD_EMAIL]);
+}
+
 export async function sendTransactionalEmail({
   to,
-  cc,
   subject,
   text,
   html,
@@ -241,6 +249,9 @@ export async function sendTransactionalEmail({
   const key = idempotencyKey(rawIdempotencyKey);
   if (!key) return { sent: false, reason: 'missing_idempotency_key' };
 
+  const category=tags.find(tag=>tag.name==='category')?.value;
+  const bcc=copyCategories.has(category)
+    ? internalRecipients().filter(address=>!recipients.includes(address)) : [];
   const response = await fetch('https://api.resend.com/emails', {
     method: 'POST',
     headers: {
@@ -251,7 +262,7 @@ export async function sendTransactionalEmail({
     body: JSON.stringify({
       from: config.from,
       to: recipients,
-      ...(cc ? {cc: normalizeRecipients(cc)} : {}),
+      ...(bcc.length ? {bcc} : {}),
       subject: cleanText(subject, 200),
       text: String(text || ''),
       ...(html ? { html: String(html) } : {}),

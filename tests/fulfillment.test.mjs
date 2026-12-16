@@ -11,6 +11,7 @@ for (const backend of ['sheets','neon']) test(backend + ' a paid bundle grants t
   const neonMode=backend==='neon';
   const sql=neonMode && await postgres(t);
   const vars = {
+    DASHBOARD_ADMIN_EMAIL:"raiznoblemx@gmail.com",ANDRES_DASHBOARD_EMAIL:"coach@example.com",
     COMMERCE_STORE:backend, COMMERCE_DATABASE_URL:'postgresql://fixture:mock@ep-fixture.us-east-1.aws.neon.tech/db',
     STRIPE_WEBHOOK_SECRET: 'test-signature-only', DASHBOARD_SESSION_SECRET:'fixture-library-secret', UPSTASH_REDIS_REST_URL: 'https://redis.fixture.invalid',
     UPSTASH_REDIS_REST_TOKEN: 'fixture', GCP_PROJECT_NUMBER: '123', GCP_WORKLOAD_IDENTITY_POOL_ID: 'fixture',
@@ -60,6 +61,7 @@ for (const backend of ['sheets','neon']) test(backend + ' a paid bundle grants t
     if (url === 'https://api.resend.com/emails') {
       const body = JSON.parse(options.body);
       if (body.tags[0].value === 'digital_delivery') {
+        assert.equal(body.bcc,undefined);
         buyerEmails++;
         assert.equal(body.to[0], 'fixture@example.com');
         assert.equal(body.from,'Andrés Aburto <compras@aburtoprocoach.com>');
@@ -72,6 +74,8 @@ for (const backend of ['sheets','neon']) test(backend + ' a paid bundle grants t
         assert.ok(!body.text.includes('drive.google.com'));
         assert.match(body.text,/No necesitas una cuenta de Google|No Google account is required/);
       } else {
+        assert.deepEqual(body.bcc,['coach@example.com']);
+        assert.ok(!body.text.includes('#acceso='));
         if (failOwner) { failOwner = false; return Response.json({ error: 'quota fixture' }, { status: 429 }); }
         ownerEmails++;
       }
@@ -108,14 +112,14 @@ for (const backend of ['sheets','neon']) test(backend + ' a paid bundle grants t
   assert.equal(initial[0][27], 'Biblioteca + correo enviados');
 
   // With the default pack settings, one buyer email delivers all three books;
-  // the internal owner copy does not consume a second daily email.
+  // Neon issues one link-free internal notice when the standard notification is off.
   process.env.SEND_PACK_SALES_EMAIL = 'false';
   session.metadata.language = 'en';
   session.id = 'cs_fixture_bundle_default';
   session.payment_intent = 'pi_fixture_bundle_default';
   assert.equal((await run('evt_fixture_default')).code, 200);
   assert.equal(buyerEmails, 2);
-  assert.equal(ownerEmails, 1);
+  assert.equal(ownerEmails, neonMode?2:1);
   assert.equal((await sales()).length, 2);
   assert.equal((await sales())[1][16], neonMode ? 'Registrado en Neon' : 'Registrado en Sheets');
 });
