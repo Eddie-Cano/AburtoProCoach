@@ -1,3 +1,5 @@
+import { postgres } from './fixtures/postgres.mjs';
+import { salesFromDb, accessesFromDb } from '../lib/commerce-db.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createHmac } from 'node:crypto';
@@ -5,8 +7,11 @@ import { Readable } from 'node:stream';
 import { ExternalAccountClient } from 'google-auth-library';
 import handler, { deliveryProducts } from '../api/stripe-webhook.js';
 
-test('a paid bundle grants three files, survives email failure, and deduplicates different Stripe events for one checkout', async t => {
+for (const backend of ['sheets','neon']) test(backend + ' a paid bundle grants three files, survives email failure, and deduplicates different Stripe events for one checkout', async t => {
+  const neonMode=backend==='neon';
+  if(neonMode) await postgres(t);
   const vars = {
+    COMMERCE_STORE:backend, COMMERCE_DATABASE_URL:'postgresql://fixture:mock@ep-fixture.us-east-1.aws.neon.tech/db',
     STRIPE_WEBHOOK_SECRET: 'test-signature-only', DASHBOARD_SESSION_SECRET:'fixture-library-secret', UPSTASH_REDIS_REST_URL: 'https://redis.fixture.invalid',
     UPSTASH_REDIS_REST_TOKEN: 'fixture', GCP_PROJECT_NUMBER: '123', GCP_WORKLOAD_IDENTITY_POOL_ID: 'fixture',
     GCP_WORKLOAD_IDENTITY_POOL_PROVIDER_ID: 'fixture', GCP_SERVICE_ACCOUNT_EMAIL: 'fixture@project.iam.gserviceaccount.com',
@@ -34,6 +39,7 @@ test('a paid bundle grants three files, survives email failure, and deduplicates
       return Response.json({ result });
     }
     if (url.startsWith('https://sheets.googleapis.com/')) {
+      assert.ok(!neonMode);
       const decoded = decodeURIComponent(url), tab = decoded.includes('Biblioteca privada') ? 'library' : decoded.includes('Founding Members') ? 'members' : 'sales';
       if (!options.method || options.method === 'GET') {
         const rows = sheet.get(tab) || [];
@@ -89,14 +95,16 @@ test('a paid bundle grants three files, survives email failure, and deduplicates
   assert.equal((await run('evt_fixture_retry')).code, 200);
   assert.equal((await run('evt_fixture_other', 'checkout.session.async_payment_succeeded')).data.duplicate, true);
   assert.equal(driveGrants, 0);
-  assert.equal(sheet.get('library').length,1);
+  const sales=async()=>neonMode ? salesFromDb() : sheet.get('sales');
+  assert.equal((neonMode ? await accessesFromDb() : sheet.get('library')).length,1);
+  const initial=await sales();
   assert.equal(buyerEmails, 1);
   assert.equal(ownerEmails, 1);
   assert.equal(whatsapp, 0);
-  assert.equal(sheet.get('sales').length, 1);
-  assert.equal(sheet.get('sales')[0].length, 34);
-  assert.equal(sheet.get('sales')[0][26], 'Enviado');
-  assert.equal(sheet.get('sales')[0][27], 'Biblioteca + correo enviados');
+  assert.equal(initial.length, 1);
+  assert.equal(initial[0].length, 34);
+  assert.equal(initial[0][26], 'Enviado');
+  assert.equal(initial[0][27], 'Biblioteca + correo enviados');
 
   // With the default pack settings, one buyer email delivers all three books;
   // the internal owner copy does not consume a second daily email.
@@ -107,6 +115,6 @@ test('a paid bundle grants three files, survives email failure, and deduplicates
   assert.equal((await run('evt_fixture_default')).code, 200);
   assert.equal(buyerEmails, 2);
   assert.equal(ownerEmails, 1);
-  assert.equal(sheet.get('sales').length, 2);
-  assert.equal(sheet.get('sales')[1][16], 'Registrado en Sheets');
+  assert.equal((await sales()).length, 2);
+  assert.equal((await sales())[1][16], neonMode ? 'Registrado en Neon' : 'Registrado en Sheets');
 });

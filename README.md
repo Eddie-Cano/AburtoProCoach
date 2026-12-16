@@ -105,3 +105,34 @@ En `/dashboard/`, iniciar sesión y usar **Biblioteca privada · Enviar producto
 La pestaña `Biblioteca privada` registra emisión, destinatario, producto, tipo, vigencia, correo, aceptación/versiones y última descarga iniciada. Guarda únicamente el hash del enlace. Los originales permanecen privados en Drive: no subir PDFs a GitHub ni compartirlos públicamente. Requiere las credenciales Google de workload identity ya configuradas, `DASHBOARD_SESSION_SECRET` y Resend con remitente verificado.
 
 `biblioteca.html` recibe el secreto en el fragmento del enlace, lo retira de la barra, no usa Analytics y envía el secreto en Authorization. Antes de descargar se requieren ambas casillas explícitas; el servidor verifica producto, vigencia, revocación y cookie segura de consentimiento. La función sirve PDFs por streaming para soportar archivos mayores de 4.5 MB. El registro de descarga indica inicio, no lectura completa. Enviado significa aceptación del proveedor; la bandeja de entrada se confirma con el destinatario.
+
+### Migración de ventas y biblioteca a Neon
+
+Por defecto, `COMMERCE_STORE=sheets`. El modo `neon` usa exclusivamente
+`COMMERCE_DATABASE_URL` para las ventas y los accesos. Si la conexión falla,
+la operación falla para evitar autorizar accesos con datos antiguos.
+El panel todavía consulta Sheets para miembros, contactos, lista de espera y
+configuración. Los PDF siguen en Drive y las reseñas en Sheets. No se replican
+escrituras a Sheets en modo Neon. Las colas y el registro de eventos de Neon
+no están integrados en esta versión.
+
+1. Probar primero en una rama aislada de Neon con el esquema aburto_sales,
+   tablas sales y library_access vacías y una copia controlada del origen.
+   Mantener DASHBOARD_SESSION_SECRET para conservar enlaces existentes.
+2. Con COMMERCE_STORE=sheets y un GOOGLE_ACCESS_TOKEN de lectura en el entorno
+   o la identidad de Google configurada, ejecutar
+   `node scripts/import-commerce.mjs`. Solo valida el formato y muestra conteos.
+   Revisar filas de ejemplo, identificadores duplicados y fechas no válidas.
+3. Antes de importar, detener escrituras en el origen y esperar a que terminen
+   los procesos en curso. Con la conexión de destino en COMMERCE_DATABASE_URL,
+   ejecutar `node scripts/import-commerce.mjs --apply`. Las dos tablas se cargan
+   en una sentencia. Si ya hay registros, detenerse y conciliar los datos.
+4. Comparar conteos, importes, estados de entrega, reembolsos y accesos
+   revocados con el origen. Activar COMMERCE_STORE=neon solo tras verificar
+   el resultado y probar el panel, la descarga y una compra de prueba.
+5. Antes de volver a Sheets tras recibir escrituras en Neon, suspenderlas
+   y conciliar todas las diferencias, incluidas revocaciones y correos enviados.
+   Cambiar solo la variable dejaría datos desactualizados.
+
+El importador no envía correos. Las pruebas de `npm test` usan PGlite
+y proveedores simulados. No verifican las credenciales de producción.

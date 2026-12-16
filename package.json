@@ -10,9 +10,12 @@
     "test": "node --test"
   },
   "dependencies": {
-    "ai": "^6.0.0",
     "@neondatabase/serverless": "^1.0.0",
     "@vercel/oidc": "^3.2.0",
+    "ai": "^6.0.0",
     "google-auth-library": "^10.0.0"
+  },
+  "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3"
   }
 }

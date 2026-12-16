@@ -1,3 +1,4 @@
+import { useNeon, salesFromDb } from '../lib/commerce-db.js';
 import { googleAccessToken } from './stripe-webhook.js';
 import { getManualOffer } from '../lib/manual-offer.js';
 import { CRM_SHEET_ID } from '../lib/crm.js';
@@ -92,7 +93,9 @@ const ranges={
 // Una sola solicitud agrupada reduce el consumo de cuota de Google Sheets.
 async function readDashboardSheets(token) {
   const query = new URLSearchParams();
-  for (const range of Object.values(ranges)) query.append('ranges', range);
+  const {sales,...other}=ranges;
+  const selected=useNeon()?other:ranges;
+  for (const range of Object.values(selected)) query.append('ranges', range);
   const url = `https://sheets.googleapis.com/v4/spreadsheets/${CRM_SHEET_ID}/values:batchGet?${query}`;
   for (let attempt = 0; attempt < 4; attempt++) {
     const response = await fetch(url, {
@@ -102,8 +105,10 @@ async function readDashboardSheets(token) {
     if (response.ok) {
       const data = await response.json();
       const result = data.valueRanges || [];
-      if (result.length !== Object.keys(ranges).length) throw new Error('Respuesta incompleta de Google Sheets');
-      return result.map(item => item.values || []);
+      if (result.length !== Object.keys(selected).length) throw new Error('Respuesta incompleta de Google Sheets');
+      const sheets=result.map(item => item.values || []);
+      if (useNeon()) sheets.unshift([[],...await salesFromDb()]);
+      return sheets;
     }
     if (![429, 500, 502, 503].includes(response.status) || attempt === 3)
       throw new Error(`Google Sheets error ${response.status}`);

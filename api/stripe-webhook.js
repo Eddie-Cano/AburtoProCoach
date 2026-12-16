@@ -1,4 +1,5 @@
-import {issueAccess,purchaseAccessId,libraryUrl,updateAccess,readAccesses} from '../lib/library.js';
+import { useNeon, saveSale, revokeSale } from '../lib/commerce-db.js';
+import {activeAccess,issueAccess,purchaseAccessId,libraryUrl,updateAccess,readAccesses} from '../lib/library.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
 import { getVercelOidcToken } from '@vercel/oidc';
 import { ExternalAccountClient } from 'google-auth-library';
@@ -174,6 +175,7 @@ async function grantFileAccess({ product, email }) {
   return { applicable: true, granted: true, fileId: product.fileId, fileUrl: product.url, permissionId };
 }
 export async function syncSaleToCrm(sale) {
+  if (useNeon()) return saveSale(sale);
   if (!process.env.GOOGLE_SHEETS_WEBHOOK_URL) {
     return syncSaleToSheet(sale, await googleAccessToken());
   }
@@ -249,24 +251,28 @@ export default async function handler(req, res) {
     try {
       const paymentIntentId = String(charge.payment_intent || '');
       if (!paymentIntentId) return res.status(200).json({ received: true, ignored: true });
-      const token = await googleAccessToken();
+      const token = useNeon() ? null : await googleAccessToken();
       const row = await findSaleByPaymentIntent(paymentIntentId, token);
       if (!row) return res.status(503).json({ error: 'Venta pendiente de conciliación antes de registrar el reembolso.' });
-      const libraryRecord = (await readAccesses(token)).find(record=>record.id===purchaseAccessId(row.checkoutSessionId));
-      if(libraryRecord) await updateAccess(token,libraryRecord,{state:'Revocado'});
       const kind = event.type === 'charge.refunded' ? 'Reembolsado' : 'En disputa';
-      const updates = [
-        { range: `'Ventas'!N${row.rowNumber}`, values: [[kind]] },
-        { range: `'Ventas'!AB${row.rowNumber}`, values: [[libraryRecord?'Biblioteca revocada':'Revisión manual de acceso a Drive']] },
-        { range: `'Ventas'!AH${row.rowNumber}`, values: [[`${kind} — verificar permisos de otros pagos antes de revocar`]] },
-      ];
-      const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CRM_SHEET_ID}/values:batchUpdate`, {
-        method: 'POST',
-        headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ valueInputOption: 'RAW', data: updates }),
-        signal: AbortSignal.timeout(12000),
-      });
-      if (!response.ok) throw new Error('Failed to record refund status');
+      if (useNeon()) {
+        await revokeSale(row.checkoutSessionId, purchaseAccessId(row.checkoutSessionId), kind);
+      } else {
+        const libraryRecord = (await readAccesses(token)).find(record=>record.id===purchaseAccessId(row.checkoutSessionId));
+        if(libraryRecord) await updateAccess(token,libraryRecord,{state:'Revocado'});
+        const updates = [
+          { range: `'Ventas'!N${row.rowNumber}`, values: [[kind]] },
+          { range: `'Ventas'!AB${row.rowNumber}`, values: [[libraryRecord?'Biblioteca revocada':'Revisión manual de acceso a Drive']] },
+          { range: `'Ventas'!AH${row.rowNumber}`, values: [[`${kind} — verificar permisos de otros pagos antes de revocar`]] },
+        ];
+        const response = await fetch(`https://sheets.googleapis.com/v4/spreadsheets/${CRM_SHEET_ID}/values:batchUpdate`, {
+          method: 'POST',
+          headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ valueInputOption: 'RAW', data: updates }),
+          signal: AbortSignal.timeout(12000),
+        });
+        if (!response.ok) throw new Error('Failed to record refund status');
+      }
       // A customer may own multiple purchases for the same PDF. Flag revocation for review.
       await sendTransactionalEmail({
         to: [SALES_EMAIL],
@@ -281,7 +287,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ received: true, manualReview: true });
     } catch (error) {
       console.error('Refund review registration failed:', error?.message);
-      return res.status(503).json({ error: 'No se pudo registrar el reembolso en Sheets.' });
+      return res.status(503).json({ error: 'No se pudo registrar el reembolso.' });
     }
   }
   if (!['checkout.session.completed', 'checkout.session.async_payment_succeeded', 'checkout.session.expired'].includes(event.type)) {
@@ -308,8 +314,8 @@ export default async function handler(req, res) {
   const ownerEmailRequired = slug !== 'starter-pack' || process.env.SEND_PACK_SALES_EMAIL === 'true';
   let previous;
   try {
-    const token = await googleAccessToken();
-    if (!token) throw new Error('Google authentication is missing');
+    const token = useNeon() ? null : await googleAccessToken();
+    if (!useNeon() && !token) throw new Error('Google authentication is missing');
     previous = await findSaleBySession(String(session.id || ''), token);
     if (previous && ['Reembolsado', 'En disputa'].includes(previous.paymentStatus)) {
       return res.status(200).json({ received: true, revoked: true });
@@ -318,7 +324,7 @@ export default async function handler(req, res) {
       return res.status(200).json({ received: true, duplicate: true });
     }
   } catch (error) {
-    console.error('Could not check paid Stripe session in Sheets:', error?.message);
+    console.error('Could not check paid Stripe session in ledger:', error?.message);
     return res.status(503).json({ error: 'No se pudo verificar el estado de la compra.' });
   }
 
@@ -352,14 +358,15 @@ export default async function handler(req, res) {
   };
 
   try {
-    // The Stripe signature has been verified. Sheets rows are keyed by Checkout Session ID.
+    // The Stripe signature has been verified. Sales are keyed by Checkout Session ID.
     const recorded = await syncSaleToCrm(sale);
-    if (!recorded.synced) throw new Error('Sale was not recorded in Sheets');
+    if (!recorded.synced) throw new Error('Sale was not recorded in ledger');
     let delivery = { applicable: false, granted: false };
     let customerEmail = { sent: !digital || previous?.buyerEmailStatus === 'Enviado' };
     if (digital) {
-      const googleToken = await googleAccessToken();
+      const googleToken = useNeon() ? null : await googleAccessToken();
       const access = await issueAccess({id:purchaseAccessId(sale.checkoutSessionId),name:sale.name,email:sale.email,product:slug,language,kind:'Compra',googleToken});
+      if (!activeAccess(access.record)) throw Error('Inactive purchase access');
       delivery = {applicable:true,granted:true,library:true,fileUrl:libraryUrl(access.token),files:deliveryProducts(slug,language).map(file=>({...file,fileUrl:libraryUrl(access.token,file.slug)}))};
       sale.deliveries = deliveryProducts(slug, language).map(file => ({
         slug: file.slug,
@@ -373,7 +380,7 @@ export default async function handler(req, res) {
       sale.deliveryStatus = customerEmail.sent ? 'Biblioteca + correo enviados' : 'Biblioteca habilitada; correo pendiente';
       await updateAccess(googleToken,access.record,{mailState:customerEmail.sent?'Enviado':'Pendiente',...(customerEmail.id?{mailId:customerEmail.id}:{})});
       const updated = await syncSaleToCrm(sale);
-      if (!updated.synced) throw new Error('Delivery result not saved in Sheets');
+      if (!updated.synced) throw new Error('Delivery result not saved in ledger');
       if (!customerEmail.sent) throw new Error('Buyer delivery email pending');
     }
 
@@ -403,10 +410,10 @@ export default async function handler(req, res) {
           idempotencyKey: `aburto/sale/${session.id}`,
           tags: [{ name: 'category', value: 'sale_notification' }],
         });
-    sale.emailStatus = !ownerEmailRequired ? 'Registrado en Sheets' : ownerEmail.sent ? 'Enviado' : 'Pendiente';
+    sale.emailStatus = !ownerEmailRequired ? (useNeon() ? 'Registrado en Neon' : 'Registrado en Sheets') : ownerEmail.sent ? 'Enviado' : 'Pendiente';
     if (!ownerEmail.sent) throw new Error('Owner notification pending');
     const finalSave = await syncSaleToCrm(sale);
-    if (!finalSave.synced) throw new Error('Final sale state was not saved in Sheets');
+    if (!finalSave.synced) throw new Error('Final sale state was not saved in ledger');
     return res.status(200).json({ received: true, saleId: sale.saleId, crmSynced: true });
   } catch (error) {
     console.error('Stripe purchase processing needs retry:', error?.message);
