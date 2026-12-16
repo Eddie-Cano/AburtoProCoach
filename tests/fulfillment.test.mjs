@@ -9,7 +9,7 @@ import handler, { deliveryProducts } from '../api/stripe-webhook.js';
 
 for (const backend of ['sheets','neon']) test(backend + ' a paid bundle grants three files, survives email failure, and deduplicates different Stripe events for one checkout', async t => {
   const neonMode=backend==='neon';
-  if(neonMode) await postgres(t);
+  const sql=neonMode && await postgres(t);
   const vars = {
     COMMERCE_STORE:backend, COMMERCE_DATABASE_URL:'postgresql://fixture:mock@ep-fixture.us-east-1.aws.neon.tech/db',
     STRIPE_WEBHOOK_SECRET: 'test-signature-only', DASHBOARD_SESSION_SECRET:'fixture-library-secret', UPSTASH_REDIS_REST_URL: 'https://redis.fixture.invalid',
@@ -75,7 +75,7 @@ for (const backend of ['sheets','neon']) test(backend + ' a paid bundle grants t
         if (failOwner) { failOwner = false; return Response.json({ error: 'quota fixture' }, { status: 429 }); }
         ownerEmails++;
       }
-      return Response.json({ id: 'fixture-email' });
+      return Response.json({ id: 'fixture-'+buyerEmails+'-'+ownerEmails });
     }
     if (url.startsWith('https://graph.facebook.com/')) { whatsapp++; return Response.json({ messages: [{ id: 'fixture-message' }] }); }
     throw new Error(`Unexpected network call ${url}`);
@@ -92,6 +92,7 @@ for (const backend of ['sheets','neon']) test(backend + ' a paid bundle grants t
     await handler(req, res); return res;
   }
   assert.equal((await run('evt_fixture_first')).code, 503);
+  if(neonMode) await sql`update aburto_sales.email_jobs set next_attempt_at=now() where status='retry'`;
   assert.equal((await run('evt_fixture_retry')).code, 200);
   assert.equal((await run('evt_fixture_other', 'checkout.session.async_payment_succeeded')).data.duplicate, true);
   assert.equal(driveGrants, 0);

@@ -1,3 +1,6 @@
+import {syncSheets} from '../lib/commerce-worker.js';
+import {fulfill,refund,validateCheckout} from '../lib/commerce-orders.js';
+import {receiveMail} from '../lib/commerce-mail.js';
 import { useNeon, saveSale, revokeSale } from '../lib/commerce-db.js';
 import {activeAccess,issueAccess,purchaseAccessId,libraryUrl,updateAccess,readAccesses} from '../lib/library.js';
 import { createHmac, timingSafeEqual } from 'node:crypto';
@@ -67,7 +70,7 @@ function verifyStripeSignature(body, signature, secret) {
   );
   const timestamp = fields.t;
   const candidates = signature.split(',').filter(x => x.startsWith('v1=')).map(x => x.slice(3));
-  if (!timestamp || candidates.length === 0) return false;
+  if (!/^\d+$/.test(timestamp) || candidates.length === 0) return false;
   if (Math.abs(Date.now() / 1000 - Number(timestamp)) > 300) return false;
   const expected = createHmac('sha256', secret).update(`${timestamp}.`).update(body).digest('hex');
   const expectedBuffer = Buffer.from(expected, 'hex');
@@ -228,6 +231,10 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método no permitido.' });
 
+  if (req.query?.resend==='1' && useNeon()) {
+    try {return await receiveMail(await rawBody(req),req,res);}
+    catch {return res.status(503).json({error:'Evento pendiente.'});}
+  }
   let event;
   let sandboxSignature = false;
   try {
@@ -251,7 +258,11 @@ export default async function handler(req, res) {
     try {
       const paymentIntentId = String(charge.payment_intent || '');
       if (!paymentIntentId) return res.status(200).json({ received: true, ignored: true });
-      const token = useNeon() ? null : await googleAccessToken();
+      if (useNeon()) {
+        const found=await refund(paymentIntentId,event.type==='charge.refunded'?'Reembolsado':'En disputa',event);
+        return res.status(found?200:503).json({received:found});
+      }
+      const token = await googleAccessToken();
       const row = await findSaleByPaymentIntent(paymentIntentId, token);
       if (!row) return res.status(503).json({ error: 'Venta pendiente de conciliación antes de registrar el reembolso.' });
       const kind = event.type === 'charge.refunded' ? 'Reembolsado' : 'En disputa';
@@ -311,6 +322,16 @@ export default async function handler(req, res) {
   const digital = deliveryProducts(slug, language).length > 0;
   if (!sandbox && slug === 'starter-pack' && (session.currency !== 'mxn' || Number(session.amount_total) !== (session.metadata.offer === 'founding' ? LAUNCH.foundingPrice : LAUNCH.regularPrice))) return res.status(400).json({ error: 'El importe no corresponde a la oferta.' });
 
+  if (useNeon() && (digital || session.metadata.kind==='digital')) {
+    if(!validateCheckout(session)) return res.status(400).json({error:'Compra no válida.'});
+    try {
+      const result=await fulfill(session,event);
+      if(!result.pending&&!result.duplicate&&!result.revoked) {
+        try {await syncSheets(1,undefined,'sales/'+session.id);} catch { /* durable trigger already queued */ }
+      }
+      return res.status(result.pending?503:200).json({received:true,...result});
+    } catch { return res.status(503).json({error:'Compra pendiente de conciliación.'}); }
+  }
   const ownerEmailRequired = slug !== 'starter-pack' || process.env.SEND_PACK_SALES_EMAIL === 'true';
   let previous;
   try {

@@ -1,3 +1,4 @@
+import {admin,cronAuth} from '../lib/commerce-admin.js';
 import { useNeon, salesFromDb } from '../lib/commerce-db.js';
 import { googleAccessToken } from './stripe-webhook.js';
 import { getManualOffer } from '../lib/manual-offer.js';
@@ -5,6 +6,7 @@ import { CRM_SHEET_ID } from '../lib/crm.js';
 import {dashboardConfigured,dashboardCoachConfigured,dashboardSession,checkDashboardCredentials,dashboardCookie,dashboardClearCookie,isDashboardAuthenticated,sameOrigin,requireDashboard} from '../lib/dashboard-auth.js';
 
 export default async function handler(req, res) {
+  if (req.query?.dashboard==='operations'||cronAuth(req)) return admin(req,res);
   if (req.query?.dashboard === 'auth') return handleDashboardAuth(req,res);
   if (req.query?.dashboard === 'stats') return handleDashboardStats(req,res);
   if (req.query?.dashboard === 'traffic') return handleDashboardTraffic(req,res);
@@ -124,9 +126,16 @@ async function handleDashboardStats(req,res){
   if(req.method!=='GET') return res.status(405).json({error:'Método no permitido.'});
   if(!requireDashboard(req,res)) return;
   try{
-    const token=await googleAccessToken();
-    if(!token) return res.status(503).json({error:'Sin acceso a Google Sheets.'});
-    const [allSales,allFounders,allLeads,allWaitlist,allSettings]=await readDashboardSheets(token);
+    let data,secondary=true;
+    try {
+      const load=async()=>readDashboardSheets(await googleAccessToken());
+      data=useNeon()?await Promise.race([load(),new Promise((_,reject)=>setTimeout(reject,2200).unref())]):await load();
+    } catch(error) {
+      if(!useNeon())throw error;
+      secondary=false;
+      data=[[[],...await salesFromDb()],[],[],[],[]];
+    }
+    const [allSales,allFounders,allLeads,allWaitlist,allSettings]=data;
     const paid=allSales.slice(1).filter(r=>
       cell(r,3).startsWith('cs_') &&
       !cell(r,6).startsWith('[SANDBOX]') &&
@@ -143,7 +152,7 @@ async function handleDashboardStats(req,res){
     const byDay=new Map();
     for(const r of paid){const key=isoDate(cell(r,1));if(!key)continue;const v=byDay.get(key)||{date:key,sales:0,revenue:0};v.sales++;v.revenue+=Number(cell(r,11))||0;byDay.set(key,v);}
     const settings=new Map(allSettings.slice(1).map(r=>[cell(r,0).toLowerCase(),cell(r,1)]));
-    const report={
+    const report={secondary,
       asOf:new Date().toISOString(),
       metrics:{
         sales:paid.length,

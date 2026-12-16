@@ -231,6 +231,7 @@ export async function sendTransactionalEmail({
   tags = [],
 }) {
   const config = emailConfiguration();
+  if (process.env.VERCEL_ENV === "preview" && process.env.COMMERCE_STORE === "neon") return {sent:false,reason:"preview_disabled"};
   if (!config.apiConfigured) return { sent: false, reason: 'resend_not_configured' };
   if (!config.verifiedSenderConfigured) return {sent:false,reason:'domain_sender_not_configured'};
 
