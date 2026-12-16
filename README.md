@@ -109,7 +109,7 @@ La pestaña `Biblioteca privada` registra emisión, destinatario, producto, tipo
 ### Operación comercial
 
 El despliegue de producción utiliza COMMERCE_STORE=neon con COMMERCE_DATABASE_URL
-o COMMUNITY_DATABASE_URL. Aplicar database/commerce-001.sql al esquema aburto_sales
+o COMMUNITY_DATABASE_URL. Aplicar database/commerce-000.sql y database/commerce-001.sql al esquema aburto_sales
 con las siete tablas iniciales antes del cambio. No modifica aburto_team.
 El importador genérico scripts/import-commerce.mjs es para destinos vacíos. El corte
 histórico de producción incluye conciliación de Stripe y asignación por access_id
