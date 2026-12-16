@@ -4,7 +4,7 @@ import {createHmac} from 'node:crypto';
 import {postgres} from './fixtures/postgres.mjs';
 import {deliverJob,recordEvent,signedEvent} from '../lib/commerce-mail.js';
 import {fulfill,validateCheckout,refund} from '../lib/commerce-orders.js';
-import {reconcile,syncSheets} from '../lib/commerce-worker.js';
+import {reconcile,syncSheets,refreshMail} from '../lib/commerce-worker.js';
 import {admin} from '../lib/commerce-admin.js';
 import {ExternalAccountClient} from 'google-auth-library';
 
@@ -38,6 +38,8 @@ test('concurrent checkouts, failed Resend and Sheets, replay, reconciliation and
   const event={id:'evt_1',type:'checkout.session.completed'};
   let deliveries=0,owners=0,offline=true,requests=0;
   t.mock.method(globalThis,'fetch',async(url,options)=>{
+    if(url.endsWith('/missing'))return Response.json({},{status:404});
+    if(url.endsWith('/provider-owner'))return Response.json({id:'provider-owner',last_event:'delivered'});
     if(url.startsWith('https://sheets.googleapis.com')){requests++;return Response.json({},{status:503});}
     if(url.startsWith('https://api.stripe.com/'))return Response.json({data:[{...session,payment_intent:{
       id:session.payment_intent,status:'succeeded',amount_received:52600,latest_charge:{paid:true}}}],has_more:false});
@@ -67,6 +69,9 @@ test('concurrent checkouts, failed Resend and Sheets, replay, reconciliation and
   await recordEvent('evt_mail','provider-buyer','delivered',sql);
   await recordEvent('evt_mail2','provider-buyer','sent',sql);
   assert.equal((await sql`select status from aburto_sales.email_jobs where provider_id='provider-buyer'`)[0].status,'delivered');
+  await sql`insert into aburto_sales.email_jobs(id,payload,status,provider_id,updated_at)
+    values ('legacy','{}','accepted','missing',now()-interval '90 days')`;
+  assert.deepEqual(await refreshMail(sql),{checked:1,errors:{lookup_404:1}});
   assert.equal((await reconcile(sql)).confirmed,1);assert.equal(deliveries,2);
   await refund(session.payment_intent,'Reembolsado',{id:'refund',type:'charge.refunded'},sql);
   assert.ok((await fulfill(session,event,sql)).revoked);
