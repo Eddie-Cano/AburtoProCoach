@@ -106,33 +106,30 @@ La pestaña `Biblioteca privada` registra emisión, destinatario, producto, tipo
 
 `biblioteca.html` recibe el secreto en el fragmento del enlace, lo retira de la barra, no usa Analytics y envía el secreto en Authorization. Antes de descargar se requieren ambas casillas explícitas; el servidor verifica producto, vigencia, revocación y cookie segura de consentimiento. La función sirve PDFs por streaming para soportar archivos mayores de 4.5 MB. El registro de descarga indica inicio, no lectura completa. Enviado significa aceptación del proveedor; la bandeja de entrada se confirma con el destinatario.
 
-### Migración de ventas y biblioteca a Neon
+### Operación comercial
 
-Por defecto, `COMMERCE_STORE=sheets`. El modo `neon` usa exclusivamente
-`COMMERCE_DATABASE_URL` para las ventas y los accesos. Si la conexión falla,
-la operación falla para evitar autorizar accesos con datos antiguos.
-El panel todavía consulta Sheets para miembros, contactos, lista de espera y
-configuración. Los PDF siguen en Drive y las reseñas en Sheets. No se replican
-escrituras a Sheets en modo Neon. Las colas y el registro de eventos de Neon
-no están integrados en esta versión.
+El despliegue de producción utiliza COMMERCE_STORE=neon con COMMERCE_DATABASE_URL
+o COMMUNITY_DATABASE_URL. Aplicar database/commerce-001.sql al esquema aburto_sales
+con las siete tablas iniciales antes del cambio. No modifica aburto_team.
+El importador genérico scripts/import-commerce.mjs es para destinos vacíos. El corte
+histórico de producción incluye conciliación de Stripe y asignación por access_id
+y no debe repetirse. La hoja Ventas tiene una fila SELFTEST que no es una venta.
 
-1. Probar primero en una rama aislada de Neon con el esquema aburto_sales,
-   tablas sales y library_access vacías y una copia controlada del origen.
-   Mantener DASHBOARD_SESSION_SECRET para conservar enlaces existentes.
-2. Con COMMERCE_STORE=sheets y un GOOGLE_ACCESS_TOKEN de lectura en el entorno
-   o la identidad de Google configurada, ejecutar
-   `node scripts/import-commerce.mjs`. Solo valida el formato y muestra conteos.
-   Revisar filas de ejemplo, identificadores duplicados y fechas no válidas.
-3. Antes de importar, detener escrituras en el origen y esperar a que terminen
-   los procesos en curso. Con la conexión de destino en COMMERCE_DATABASE_URL,
-   ejecutar `node scripts/import-commerce.mjs --apply`. Las dos tablas se cargan
-   en una sentencia. Si ya hay registros, detenerse y conciliar los datos.
-4. Comparar conteos, importes, estados de entrega, reembolsos y accesos
-   revocados con el origen. Activar COMMERCE_STORE=neon solo tras verificar
-   el resultado y probar el panel, la descarga y una compra de prueba.
-5. Antes de volver a Sheets tras recibir escrituras en Neon, suspenderlas
-   y conciliar todas las diferencias, incluidas revocaciones y correos enviados.
-   Cambiar solo la variable dejaría datos desactualizados.
+El checkout registrado crea acceso y trabajos de entrega en una sola sentencia.
+Se envía por Resend de inmediato. El webhook devuelve 503 mientras haya reintentos
+pendientes. Los disparadores generan trabajos de Sheets. Un cron diario a las
+08:15 UTC, autenticado con CRON_SECRET, procesa trabajos, concilia Stripe con una
+ventana solapada y consulta estados. El panel permite adelantar cada operación.
+La primera conciliación empieza en octubre de 2026. Si more es verdadero se
+continúa en la siguiente ejecución. La idempotencia es por sesión y por trabajo.
+Tras 23 horas los envíos inciertos pasan a review. Verificar con Resend antes de
+autorizar un nuevo envío. El webhook de Resend es /api/stripe-webhook?resend=1.
+Los eventos se validan con RESEND_WEBHOOK_SECRET o con el secreto del registro
+autenticado guardado en integration_state. Nunca registrar claves, enlaces ni tokens.
 
-El importador no envía correos. Las pruebas de `npm test` usan PGlite
-y proveedores simulados. No verifican las credenciales de producción.
+Para revertir, pausar las escrituras y conciliar en Sheets todos los cambios
+posteriores al corte, especialmente revocaciones, accesos y envíos aceptados.
+Verificar los trabajos pendientes y los enlaces adicionales de reenvío, que no
+caben en la hoja original. Conservar la clave de la biblioteca. Revertir el
+despliegue y comprobar el webhook. No restaurar la base completa, compartida con
+la comunidad. Para recuperar datos usar solo aburto_sales del respaldo.

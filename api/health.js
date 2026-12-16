@@ -1,5 +1,5 @@
 import {admin,cronAuth} from '../lib/commerce-admin.js';
-import { useNeon, salesFromDb } from '../lib/commerce-db.js';
+import { useNeon, salesFromDb, commerceDb } from '../lib/commerce-db.js';
 import { googleAccessToken } from './stripe-webhook.js';
 import { getManualOffer } from '../lib/manual-offer.js';
 import { CRM_SHEET_ID } from '../lib/crm.js';
@@ -13,6 +13,15 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'GET') return res.status(405).json({ ok: false });
 
+  if(process.env.VERCEL_ENV==='preview'&&req.query?.commerce==='check'){
+    try{
+      if(!useNeon())throw Error();
+      const sql=commerceDb();
+      await sql`SELECT access_id FROM aburto_sales.sales LIMIT 0`;
+      await sql`SELECT record FROM aburto_sales.library_access LIMIT 0`;
+      return res.status(200).json({ready:true});
+    }catch{return res.status(503).json({ready:false});}
+  }
   const verifiedSenderConfigured = Boolean(process.env.PURCHASE_FROM_EMAIL || process.env.LEAD_FROM_EMAIL);
   const stripeConfigured = Boolean(process.env.STRIPE_SECRET_KEY && process.env.STRIPE_WEBHOOK_SECRET);
   const buyerEmailConfigured = Boolean(process.env.RESEND_API_KEY && verifiedSenderConfigured);
@@ -36,7 +45,7 @@ export default async function handler(req, res) {
     provider: String(process.env.WHATSAPP_PROVIDER || '').toLowerCase(),
     metaConfigured: Boolean(process.env.META_WHATSAPP_TOKEN && process.env.META_PHONE_NUMBER_ID),
     recipientConfigured: Boolean(process.env.ANDRES_NOTIFICATION_PHONE),
-    databaseConfigured: Boolean(process.env.DATABASE_URL),
+    databaseConfigured: useNeon()?Boolean(process.env.COMMERCE_DATABASE_URL||process.env.COMMUNITY_DATABASE_URL):Boolean(process.env.DATABASE_URL),
     redisConfigured: Boolean(process.env.UPSTASH_REDIS_REST_URL && process.env.UPSTASH_REDIS_REST_TOKEN),
     redisRequiredForDigitalCheckout: false,
     crmWebhookConfigured: Boolean(process.env.GOOGLE_SHEETS_WEBHOOK_URL),
