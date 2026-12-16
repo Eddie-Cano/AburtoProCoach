@@ -13,7 +13,7 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'GET') return res.status(405).json({ ok: false });
 
-  if(process.env.VERCEL_ENV==='preview'&&req.query?.commerce==='check'){
+  if(req.query?.commerce==='check'){
     try{
       if(!useNeon())throw Error();
       const sql=commerceDb();

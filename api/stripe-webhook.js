@@ -231,6 +231,7 @@ export default async function handler(req, res) {
   res.setHeader('Cache-Control', 'no-store');
   if (req.method !== 'POST') return res.status(405).json({ error: 'Método no permitido.' });
 
+  if (process.env.COMMERCE_READ_ONLY==='1')return res.status(503).json({error:'Solo lectura.'});
   if (req.query?.resend==='1' && useNeon()) {
     try {return await receiveMail(await rawBody(req),req,res);}
     catch {return res.status(503).json({error:'Evento pendiente.'});}
